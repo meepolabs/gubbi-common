@@ -38,7 +38,7 @@ jobs:
         uses: actions/cache@a7833574556fa59680c1b7cb190c1735db73ebf0 # v5.0.0
         with:
           path: .venv
-          key: venv-lint-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-poetry2.4.1-${{ hashFiles('poetry.lock') }}
+          key: venv-lint-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-poetry2.5.3-${{ hashFiles('poetry.lock') }}
 
       # Unconditional: the cache key hashes poetry.lock only, so a
       # pyproject.toml edit without a relock would otherwise hit the cache
@@ -118,7 +118,7 @@ jobs:
         uses: actions/cache@a7833574556fa59680c1b7cb190c1735db73ebf0 # v5.0.0
         with:
           path: .venv
-          key: venv-test-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-poetry2.4.1-${{ hashFiles('poetry.lock') }}
+          key: venv-test-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-poetry2.5.3-${{ hashFiles('poetry.lock') }}
 
       # Unconditional: the cache key hashes poetry.lock only, so a
       # pyproject.toml edit without a relock would otherwise hit the cache
