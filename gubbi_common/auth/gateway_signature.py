@@ -5,15 +5,22 @@ Threat model
 The public-facing gateway (cloud-api) authenticates the end user, then
 forwards the request to an internal upstream (gubbi) over a private
 network. The upstream cannot re-run the user's OAuth flow, so it trusts
-the gateway-supplied identity headers (``X-Auth-User``, ``X-Auth-Scopes``).
-A shared secret signs those headers plus method + path + a timestamp so
+the gateway-supplied identity headers (``X-Auth-User-Id``,
+``X-Auth-Scopes`` and, when the gateway knows it, the client name).
+A shared secret signs those values plus method + path + a timestamp so
 that a compromised internal host (or a misrouted request from another
 internal service) cannot forge identity. The signature binds the request
-identity, method, and path. It does NOT bind the request body, query
-string, or response. It does NOT replace TLS -- it complements network
-isolation. Both signer and verifier MUST pin the same gubbi-common
-version; the canonical input format is versioned by
-``GATEWAY_CONTRACT_VERSION`` so a contract change is observable.
+identity, client name (when given), method, and path. It does NOT bind
+the request body, query string, or response. It does NOT replace TLS --
+it complements network isolation.
+
+The canonical input format is versioned by ``GATEWAY_CONTRACT_VERSION``;
+signer and verifier MUST agree on it. The client name is an optional
+trailing field within version 1: without one the signed bytes are the
+same as before the field existed, so a verifier that supports it also
+accepts signatures from a signer that does not. A verifier that does not
+support it rejects signatures made with a name, so the verifier is
+upgraded first.
 """
 
 from __future__ import annotations
@@ -83,6 +90,7 @@ def _reject_field_separator(
     timestamp: str,
     method: str,
     path: str,
+    client: str | None,
 ) -> None:
     """Refuse any input containing the canonical-input field separator.
 
@@ -95,13 +103,20 @@ def _reject_field_separator(
         ("timestamp", timestamp),
         ("method", method),
         ("path", path),
+        ("client", client),
     ):
-        if _FIELD_SEPARATOR in value:
+        if value is not None and _FIELD_SEPARATOR in value:
             raise ValueError(
                 f"{name} contains the canonical-input field separator "
                 f"({_FIELD_SEPARATOR!r}); reject to avoid "
                 "canonicalisation confusion"
             )
+
+
+def _reject_empty_client(client: str | None) -> None:
+    """Refuse an empty client name; ``None`` is the only way to say absent."""
+    if client == "":
+        raise ValueError("client is empty; pass None when there is no client name")
 
 
 def _canonical_input(
@@ -110,8 +125,12 @@ def _canonical_input(
     timestamp: str,
     method: str,
     path: str,
+    client: str | None,
 ) -> bytes:
-    return (f"{GATEWAY_CONTRACT_VERSION}|{user_id}|{scopes}|{timestamp}|{method}|{path}").encode()
+    canonical = f"{GATEWAY_CONTRACT_VERSION}|{user_id}|{scopes}|{timestamp}|{method}|{path}"
+    if client is not None:
+        canonical += f"|{client}"
+    return canonical.encode()
 
 
 def _parse_timestamp(timestamp: str) -> datetime:
@@ -134,6 +153,8 @@ def build_signature(
     timestamp: str,
     method: str,
     path: str,
+    *,
+    client: str | None = None,
 ) -> str:
     """Return hex-encoded HMAC-SHA256 over the canonical input.
 
@@ -141,7 +162,8 @@ def build_signature(
 
         f"{GATEWAY_CONTRACT_VERSION}|{user_id}|{scopes}|{timestamp}|{method}|{path}"
 
-    encoded as UTF-8. ``timestamp`` is an ISO 8601 ``YYYY-MM-DDTHH:MM:SSZ``
+    with ``|{client}`` appended when ``client`` is given, encoded as
+    UTF-8. ``timestamp`` is an ISO 8601 ``YYYY-MM-DDTHH:MM:SSZ``
     UTC string (no fractional seconds, ``Z`` suffix); the verifier
     validates that format. ``scopes`` is the space-separated scope-token
     list as it appears in the ``X-Auth-Scopes`` header, normalised
@@ -149,13 +171,15 @@ def build_signature(
     uppercase; path is the request path including leading ``/`` (no
     query string).
 
-    None of ``user_id``, ``scopes``, ``timestamp``, ``method``, or
-    ``path`` may contain the canonical-input field separator ``|``;
+    None of ``user_id``, ``scopes``, ``timestamp``, ``method``, ``path``,
+    or ``client`` may contain the canonical-input field separator ``|``;
     fields containing it raise ``ValueError`` to prevent
-    canonicalisation-confusion ambiguity.
+    canonicalisation-confusion ambiguity. An empty ``client`` also raises
+    ``ValueError``; pass ``None`` when there is no client name.
     """
-    _reject_field_separator(user_id, scopes, timestamp, method, path)
-    canonical = _canonical_input(user_id, scopes, timestamp, method, path)
+    _reject_field_separator(user_id, scopes, timestamp, method, path, client)
+    _reject_empty_client(client)
+    canonical = _canonical_input(user_id, scopes, timestamp, method, path, client)
     return hmac.new(secret, canonical, sha256).hexdigest()
 
 
@@ -168,6 +192,7 @@ def verify_signature(
     method: str,
     path: str,
     *,
+    client: str | None = None,
     now: datetime | None = None,
     max_skew_seconds: int = MAX_SKEW_SECONDS,
 ) -> None:
@@ -183,11 +208,17 @@ def verify_signature(
     signature) -- the secret is never involved in the skew decision.
 
     Inputs containing the canonical-input field separator ``|`` raise
-    ``ValueError`` (canonicalisation-confusion guard).
+    ``ValueError`` (canonicalisation-confusion guard), as does an empty
+    ``client``. These are not ``SignatureError``.
+
+    ``client`` is the client name received with the request, or ``None``
+    when none was received. It must equal what the signer signed: a name
+    added, removed, or changed raises ``MismatchedSignatureError``.
 
     ``now`` is for testing; production callers omit it.
     """
-    _reject_field_separator(user_id, scopes, timestamp, method, path)
+    _reject_field_separator(user_id, scopes, timestamp, method, path, client)
+    _reject_empty_client(client)
     parsed = _parse_timestamp(timestamp)
 
     current = now if now is not None else datetime.now(UTC)
@@ -205,7 +236,7 @@ def verify_signature(
             f"max allowed forward skew is {max_skew_seconds}s"
         )
 
-    canonical = _canonical_input(user_id, scopes, timestamp, method, path)
+    canonical = _canonical_input(user_id, scopes, timestamp, method, path, client)
     computed = hmac.new(secret, canonical, sha256).hexdigest()
     if not hmac.compare_digest(computed, expected_signature):
         raise MismatchedSignatureError("signature does not match canonical input")

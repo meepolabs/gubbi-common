@@ -7,6 +7,34 @@ tag if they don't need the new surface. See
 release-tagging policy: not every commit gets a tag; tags mark stable
 adoption points.
 
+## 0.17.0 -- 2026-12-24
+
+### Added
+
+- `gubbi_common.auth.gateway_signature`: `build_signature` and
+  `verify_signature` accept an optional keyword-only `client`, the name
+  of the client a request came from. When given, the signature covers it
+  as a trailing field; when omitted or `None`, the signature is
+  byte-identical to 0.16.4. An empty `client`, or one containing the
+  field separator `|`, raises `ValueError` in both functions.
+  `GATEWAY_CONTRACT_VERSION` stays 1.
+
+### Consumer impact
+
+Additive; existing calls need no change. To send a client name, deploy
+the verifying service (reading the name and passing it as `client`)
+before the signing one, and roll back in the opposite order: the signing
+service first, the verifying service after it. A verifier on this release
+accepts signatures made without a client name, but a verifier that does
+not pass `client` rejects signatures made with one.
+
+`verify_signature` raises a plain `ValueError`, not `SignatureError`, for
+an empty or separator-containing `client`, as it does for the other
+fields. Validate the received name before the call, or catch
+`ValueError`.
+
+---
+
 ## 0.16.4 -- 2026-09-24
 
 ### Added

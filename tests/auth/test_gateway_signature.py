@@ -32,6 +32,14 @@ _PATH = "/api/v1/journal"
 
 _NOW = datetime(2026, 5, 2, 10, 30, 0, tzinfo=UTC)
 
+_CLIENT = "claude"
+
+# Recorded outputs for the constants above, not recomputed here: they pin the
+# signed bytes across releases. The first was produced by 0.16.4; the second is
+# ``openssl dgst -sha256 -hmac`` over the same input with ``|claude`` appended.
+_RECORDED_WITHOUT_CLIENT = "dadfd84604064ffdcbfd00b11a480ecfa2be6e558d36847ee3b6493f7b4fde89"
+_RECORDED_WITH_CLIENT = "13dccaab3a589417eef06bfeb84c9be5ce98ee79d0c335765421b6c1ec4b7535"
+
 
 def _sig(**overrides: str) -> str:
     fields = {
@@ -130,6 +138,75 @@ def test_lowercase_method_mismatches_uppercase() -> None:
     forged = build_signature(_SECRET, _USER, _SCOPES, _TS, "post", _PATH)
     with pytest.raises(MismatchedSignatureError):
         verify_signature(_SECRET, forged, _USER, _SCOPES, _TS, _METHOD, _PATH, now=_NOW)
+
+
+# ---------------------------------------------------------------------------
+# Optional client name
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+def test_build_signature_without_client_matches_recorded_value() -> None:
+    assert _sig() == _RECORDED_WITHOUT_CLIENT
+
+
+@pytest.mark.unit
+def test_build_signature_with_client_matches_recorded_value() -> None:
+    assert _sig(client=_CLIENT) == _RECORDED_WITH_CLIENT
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("signature", "client"),
+    [
+        pytest.param(_RECORDED_WITHOUT_CLIENT, None, id="without-client"),
+        pytest.param(_RECORDED_WITH_CLIENT, _CLIENT, id="with-client"),
+    ],
+)
+def test_recorded_signature_verifies(signature: str, client: str | None) -> None:
+    verify_signature(
+        _SECRET, signature, _USER, _SCOPES, _TS, _METHOD, _PATH, client=client, now=_NOW
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("signature", "client"),
+    [
+        pytest.param(_RECORDED_WITHOUT_CLIENT, _CLIENT, id="added"),
+        pytest.param(_RECORDED_WITH_CLIENT, None, id="removed"),
+        pytest.param(_RECORDED_WITH_CLIENT, "chatgpt", id="changed"),
+    ],
+)
+def test_client_differing_from_signed_one_raises_mismatched(
+    signature: str, client: str | None
+) -> None:
+    with pytest.raises(MismatchedSignatureError):
+        verify_signature(
+            _SECRET, signature, _USER, _SCOPES, _TS, _METHOD, _PATH, client=client, now=_NOW
+        )
+
+
+@pytest.mark.unit
+def test_build_signature_rejects_empty_client() -> None:
+    with pytest.raises(ValueError, match="client is empty"):
+        _sig(client="")
+
+
+@pytest.mark.unit
+def test_verify_signature_rejects_empty_client() -> None:
+    with pytest.raises(ValueError, match="client is empty"):
+        verify_signature(
+            _SECRET,
+            _RECORDED_WITHOUT_CLIENT,
+            _USER,
+            _SCOPES,
+            _TS,
+            _METHOD,
+            _PATH,
+            client="",
+            now=_NOW,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -251,7 +328,7 @@ def test_contract_version_participates_in_canonical_input(
 @pytest.mark.unit
 @pytest.mark.parametrize(
     "field",
-    ["user_id", "scopes", "timestamp", "method", "path"],
+    ["user_id", "scopes", "timestamp", "method", "path", "client"],
 )
 def test_build_signature_rejects_pipe_in_any_field(field: str) -> None:
     with pytest.raises(ValueError, match="canonicalisation"):
@@ -261,7 +338,7 @@ def test_build_signature_rejects_pipe_in_any_field(field: str) -> None:
 @pytest.mark.unit
 @pytest.mark.parametrize(
     "field",
-    ["user_id", "scopes", "timestamp", "method", "path"],
+    ["user_id", "scopes", "timestamp", "method", "path", "client"],
 )
 def test_verify_signature_rejects_pipe_in_any_field(field: str) -> None:
     sig = _sig()
