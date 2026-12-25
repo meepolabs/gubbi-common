@@ -201,7 +201,8 @@ def test_every_action_in_the_test_job_is_pinned_by_commit_id(
 ) -> None:
     for step in test_job_steps:
         uses = step.get("uses")
-        if uses is None:
+        # A local action has no ref: it is read from the checked-out commit.
+        if uses is None or str(uses).startswith("./"):
             continue
         _, _, ref = str(uses).partition("@")
         assert len(ref) == 40, f"action {uses!r} is not pinned to a commit id"
