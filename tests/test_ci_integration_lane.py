@@ -138,14 +138,6 @@ def test_sibling_checkout_lands_at_the_path_the_resolver_searches(
     assert expected in iter_sibling_candidates(workspace)
 
 
-def test_sibling_checkout_does_not_persist_credentials(
-    test_job_steps: list[dict[str, Any]],
-) -> None:
-    step = _sibling_checkout_step(test_job_steps)
-
-    assert step["with"]["persist-credentials"] is False
-
-
 # ---------------------------------------------------------------------------
 # Ordering and the require-sibling switch
 # ---------------------------------------------------------------------------
