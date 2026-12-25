@@ -34,6 +34,13 @@ gubbi-common/
   tests/                    pytest, asyncio strict mode
   tools/                    helper scripts
   docs/                     contributor + integration docs
+  .github/workflows/        test.yml (lint, test, `required` aggregator),
+                            cross-repo-validate.yml (both consumers' tests
+                            against this checkout), security.yml (secret +
+                            dependency scans)
+  .github/actions/          install-poetry: installs the hash-pinned
+                            poetry-requirements.txt beside it; every CI job
+                            that needs Poetry uses it
 ```
 
 ## Python package modules (`gubbi_common/`)
