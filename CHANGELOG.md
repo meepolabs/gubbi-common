@@ -15,23 +15,34 @@ adoption points.
   `verify_signature` accept an optional keyword-only `client`, the name
   of the client a request came from. When given, the signature covers it
   as a trailing field; when omitted or `None`, the signature is
-  byte-identical to 0.16.4. An empty `client`, or one containing the
-  field separator `|`, raises `ValueError` in both functions.
-  `GATEWAY_CONTRACT_VERSION` stays 1.
+  byte-identical to 0.16.4. An empty `client` raises `SignatureError` in
+  both functions. `GATEWAY_CONTRACT_VERSION` stays 1.
+
+### Changed
+
+- `gubbi_common.auth.gateway_signature`: `verify_signature` now raises
+  `SignatureError` or one of its subclasses whenever it refuses a string
+  input. A field containing the separator `|`, or not encodable as
+  UTF-8, raises `SignatureError` in both functions, and a non-ASCII
+  signature raises `MismatchedSignatureError`. `SignatureError` is still
+  a `ValueError`, so existing `except ValueError` handlers keep working.
 
 ### Consumer impact
 
-Additive; existing calls need no change. To send a client name, deploy
-the verifying service (reading the name and passing it as `client`)
-before the signing one, and roll back in the opposite order: the signing
-service first, the verifying service after it. A verifier on this release
-accepts signatures made without a client name, but a verifier that does
-not pass `client` rejects signatures made with one.
+Optional -- adopt if you need a signed client name, or a single
+`except SignatureError` around `verify_signature`. Existing calls need no
+change.
 
-`verify_signature` raises a plain `ValueError`, not `SignatureError`, for
-an empty or separator-containing `client`, as it does for the other
-fields. Validate the received name before the call, or catch
-`ValueError`.
+To send a client name, deploy the verifying service (reading the name
+and passing it as `client`) before the signing one, and roll back in the
+opposite order: the signing service first, the verifying service after
+it. A verifier on this release accepts signatures made without a client
+name, but a verifier that does not pass `client` rejects signatures made
+with one.
+
+A separator in any field is refused. The empty check applies to `client`
+only: validate the other fields before the call if they must not be
+empty.
 
 ---
 

@@ -60,10 +60,12 @@ _FIELD_SEPARATOR: str = "|"
 
 
 class SignatureError(ValueError):
-    """Base class for gateway-signature verification failures.
+    """Base class for every refusal by the signer or the verifier.
 
-    The subclasses identify *why* verification failed so callers can
-    log structured fields, but a verifier in a security-sensitive path
+    Raised directly for a field that cannot be signed: one containing the
+    field separator, an empty client name, or text that is not encodable
+    as UTF-8. The subclasses identify *why* verification failed so callers
+    can log structured fields, but a verifier in a security-sensitive path
     typically just catches ``SignatureError`` and returns 401.
     """
 
@@ -106,7 +108,7 @@ def _reject_field_separator(
         ("client", client),
     ):
         if value is not None and _FIELD_SEPARATOR in value:
-            raise ValueError(
+            raise SignatureError(
                 f"{name} contains the canonical-input field separator "
                 f"({_FIELD_SEPARATOR!r}); reject to avoid "
                 "canonicalisation confusion"
@@ -116,7 +118,7 @@ def _reject_field_separator(
 def _reject_empty_client(client: str | None) -> None:
     """Refuse an empty client name; ``None`` is the only way to say absent."""
     if client == "":
-        raise ValueError("client is empty; pass None when there is no client name")
+        raise SignatureError("client is empty; pass None when there is no client name")
 
 
 def _canonical_input(
@@ -130,7 +132,10 @@ def _canonical_input(
     canonical = f"{GATEWAY_CONTRACT_VERSION}|{user_id}|{scopes}|{timestamp}|{method}|{path}"
     if client is not None:
         canonical += f"|{client}"
-    return canonical.encode()
+    try:
+        return canonical.encode()
+    except UnicodeEncodeError as exc:
+        raise SignatureError("a signed field is not encodable as UTF-8") from exc
 
 
 def _parse_timestamp(timestamp: str) -> datetime:
@@ -173,9 +178,11 @@ def build_signature(
 
     None of ``user_id``, ``scopes``, ``timestamp``, ``method``, ``path``,
     or ``client`` may contain the canonical-input field separator ``|``;
-    fields containing it raise ``ValueError`` to prevent
-    canonicalisation-confusion ambiguity. An empty ``client`` also raises
-    ``ValueError``; pass ``None`` when there is no client name.
+    fields containing it raise ``SignatureError`` (a ``ValueError``) to
+    prevent canonicalisation-confusion ambiguity. A field that is not
+    encodable as UTF-8 raises it too, as does an empty ``client``; pass
+    ``None`` when there is no client name. The other fields are not
+    checked for emptiness.
     """
     _reject_field_separator(user_id, scopes, timestamp, method, path, client)
     _reject_empty_client(client)
@@ -198,7 +205,8 @@ def verify_signature(
 ) -> None:
     """Raise ``SignatureError`` if the signature does not verify.
 
-    Returns ``None`` on success.
+    Returns ``None`` on success. Every refusal of a string input is a
+    ``SignatureError`` or one of its subclasses.
 
     Validates the timestamp format BEFORE computing the HMAC, so a
     malformed timestamp raises ``MalformedTimestampError`` rather than
@@ -207,9 +215,10 @@ def verify_signature(
     because timestamps are public (sent on the wire alongside the
     signature) -- the secret is never involved in the skew decision.
 
-    Inputs containing the canonical-input field separator ``|`` raise
-    ``ValueError`` (canonicalisation-confusion guard), as does an empty
-    ``client``. These are not ``SignatureError``.
+    A field containing the canonical-input field separator ``|``
+    (canonicalisation-confusion guard) or not encodable as UTF-8 is
+    refused, as is an empty ``client``. The other fields are not checked
+    for emptiness.
 
     ``client`` is the client name received with the request, or ``None``
     when none was received. It must equal what the signer signed: a name
@@ -238,5 +247,6 @@ def verify_signature(
 
     canonical = _canonical_input(user_id, scopes, timestamp, method, path, client)
     computed = hmac.new(secret, canonical, sha256).hexdigest()
-    if not hmac.compare_digest(computed, expected_signature):
+    # compare_digest raises TypeError for a str that is not ASCII.
+    if not expected_signature.isascii() or not hmac.compare_digest(computed, expected_signature):
         raise MismatchedSignatureError("signature does not match canonical input")

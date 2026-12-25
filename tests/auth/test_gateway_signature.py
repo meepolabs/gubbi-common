@@ -14,6 +14,7 @@ from gubbi_common.auth.gateway_signature import (
     FutureSignatureError,
     MalformedTimestampError,
     MismatchedSignatureError,
+    SignatureError,
     StaleSignatureError,
     build_signature,
     verify_signature,
@@ -33,6 +34,9 @@ _PATH = "/api/v1/journal"
 _NOW = datetime(2026, 5, 2, 10, 30, 0, tzinfo=UTC)
 
 _CLIENT = "claude"
+
+# A str that no UTF-8 encoding exists for.
+_LONE_SURROGATE = "\ud800"
 
 # Recorded outputs for the constants above, not recomputed here: they pin the
 # signed bytes across releases. The first was produced by 0.16.4; the second is
@@ -195,7 +199,7 @@ def test_build_signature_rejects_empty_client() -> None:
 
 @pytest.mark.unit
 def test_verify_signature_rejects_empty_client() -> None:
-    with pytest.raises(ValueError, match="client is empty"):
+    with pytest.raises(SignatureError, match="client is empty"):
         verify_signature(
             _SECRET,
             _RECORDED_WITHOUT_CLIENT,
@@ -267,6 +271,11 @@ def test_exact_max_skew_boundary_succeeds() -> None:
         "",
         "2026-05-02 10:30:00Z",  # space instead of T
         "2026-13-02T10:30:00Z",  # invalid month
+        pytest.param(
+            "\u0662\u0660\u0662\u0666-\u0660\u0665-\u0660\u0662T"
+            "\u0661\u0660:\u0663\u0660:\u0660\u0660Z",
+            id="non-ascii-digits",
+        ),
     ],
 )
 def test_malformed_timestamp_raises(bad_ts: str) -> None:
@@ -278,7 +287,14 @@ def test_malformed_timestamp_raises(bad_ts: str) -> None:
 
 
 @pytest.mark.unit
-def test_malformed_timestamp_checked_before_hmac() -> None:
+@pytest.mark.parametrize(
+    "bad_ts",
+    [
+        pytest.param("not-iso", id="not-iso"),
+        pytest.param(_LONE_SURROGATE, id="lone-surrogate"),
+    ],
+)
+def test_malformed_timestamp_checked_before_hmac(bad_ts: str) -> None:
     # Even with a totally wrong signature, a malformed timestamp must surface
     # as MalformedTimestampError (not MismatchedSignatureError), so that
     # operators see the real cause.
@@ -288,7 +304,7 @@ def test_malformed_timestamp_checked_before_hmac() -> None:
             "deadbeef" * 8,
             _USER,
             _SCOPES,
-            "not-iso",
+            bad_ts,
             _METHOD,
             _PATH,
             now=_NOW,
@@ -350,11 +366,51 @@ def test_verify_signature_rejects_pipe_in_any_field(field: str) -> None:
         "path": _PATH,
     }
     fields[field] = "value|with|pipe"
-    with pytest.raises(ValueError, match="canonicalisation"):
+    with pytest.raises(SignatureError, match="canonicalisation"):
         # ``fields`` is dict[str, str]; verify_signature has positional
         # parameters of mixed type (incl. timestamp: int). The parametrised
         # test feeds them by name -- mypy can't narrow the **dict here.
         verify_signature(_SECRET, sig, **fields, now=_NOW)  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------------------
+# Values that cannot be encoded or compared
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+def test_build_signature_rejects_unencodable_field() -> None:
+    with pytest.raises(ValueError, match="UTF-8"):
+        _sig(user_id=_LONE_SURROGATE)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("field", ["user_id", "scopes", "method", "path", "client"])
+def test_verify_signature_rejects_unencodable_field(field: str) -> None:
+    fields = {"user_id": _USER, "scopes": _SCOPES, "method": _METHOD, "path": _PATH}
+    fields[field] = _LONE_SURROGATE
+    with pytest.raises(SignatureError, match="UTF-8"):
+        verify_signature(
+            _SECRET,
+            _RECORDED_WITHOUT_CLIENT,
+            timestamp=_TS,
+            now=_NOW,
+            **fields,  # type: ignore[arg-type]
+        )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "signature",
+    [
+        pytest.param("", id="empty"),
+        pytest.param("\u00e9" * 64, id="non-ascii"),
+        pytest.param(_LONE_SURROGATE, id="lone-surrogate"),
+    ],
+)
+def test_signature_that_is_not_a_digest_raises_mismatched(signature: str) -> None:
+    with pytest.raises(MismatchedSignatureError):
+        verify_signature(_SECRET, signature, _USER, _SCOPES, _TS, _METHOD, _PATH, now=_NOW)
 
 
 # ---------------------------------------------------------------------------
